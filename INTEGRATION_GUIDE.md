@@ -180,6 +180,19 @@ Keep integer domains intact:
 - market position quantity uses its manifest-defined scale;
 - values above JavaScript's safe integer range remain strings or `bigint`.
 
+### Standalone swaps
+
+Pass current pool balances, market risk, open interest (USD and token quantities
+for both collateral assets), and the full oracle price bands for each hop.
+Check `ok` before signing. A hop can fail with `swap_inventory_floor` if its
+output asset would fall below 20% of pool value, or `swap_profit_backing`
+if that side would retain too little liquidity to cover open profits within
+the market's post-ADL limit. `swap_adl_stress` means a 3% move in traders'
+favor could trigger auto-deleveraging. Independent backing is stressed down
+3% while index-backed longs move with their backing. Requote a smaller amount
+or wait for liquidity. These checks exclude conversions inside LP withdrawals
+and position closes.
+
 ## Close previews and settlement
 
 Only display an executable payout when `ok` is true. All amounts below are

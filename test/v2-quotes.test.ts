@@ -1946,7 +1946,7 @@ test("V2 LP deposit quote uses swap impact settings", () => {
 });
 
 test("V2 swap exact-in quote covers fee, impact, and min output", () => {
-  const market = marketState();
+  const market = marketState({ max_pool_amount_short: 200_000_000_000n });
   const pool = { ...poolState(), short_pool_amount: 200_000_000_000n, swap_impact_pool_short_amount: 10_000_000n };
   const improve = quoteV2SwapExactIn({
     market,
@@ -2021,6 +2021,52 @@ test("V2 swap exact-in quote covers fee, impact, and min output", () => {
   assert.equal((fail.failure_reasons as string[]).includes("min_amount_out"), true);
 });
 
+test("standalone swaps protect depleted inventory and aggregate profits on the output side", () => {
+  const pool = { ...poolState(), long_pool_amount: 100_000_000n };
+  const prices = priceState({ index_price: SCALE, long_price: SCALE });
+  const quote = (tokenInAssetId: bigint, amountIn: bigint, oi = {}) =>
+    quoteV2SwapExactIn({ market: marketState({ swap_impact_factor_bps: 0n, ...oi }), pool, prices, tokenInAssetId, amountIn });
+  for (const token of [USDC, BTC]) {
+    assert.equal(quote(token, 59_000_000n).ok, true);
+    assert.deepEqual(quote(token, 61_000_000n).failure_reasons, ["swap_inventory_floor"]);
+  }
+  for (const [token, oi] of [
+    [USDC, { long_oi_usd_with_short_collateral: 10_000_000n, long_oi_tokens_with_short_collateral: 50_000_000_000n }],
+    [BTC, { short_oi_usd_with_long_collateral: 50_000_000n, short_oi_tokens_with_long_collateral: 10_000_000_000n }],
+  ] as const) {
+    assert.equal(quote(token, 19_000_000n, oi).ok, true);
+    assert.deepEqual(quote(token, 21_000_000n, oi).failure_reasons, ["swap_profit_backing"]);
+  }
+  assert.deepEqual(quote(BTC, 1_000_000n, { max_pool_amount_long: 100_000_000n }).failure_reasons, ["long_pool_amount_cap"]);
+  const reserve = quoteV2SwapExactIn({
+    market: marketState({ long_oi_usd_with_long_collateral: 200_000_000n, long_oi_tokens_with_long_collateral: 100_000_000_000n, reserve_factor_long_bps: 5_000n }),
+    pool, prices: { ...prices, index_price_max: 2n * SCALE }, tokenInAssetId: USDC, amountIn: 1_000_000n,
+  });
+  assert.deepEqual(reserve.failure_reasons, ["long_reserves_exceeded"]);
+  pool.long_pool_amount = 5_000_000n;
+  assert.equal(quote(BTC, 1_000_000n).ok, true);
+  assert.deepEqual(quote(USDC, 1_000_000n).failure_reasons, ["swap_inventory_floor"]);
+});
+
+test("standalone swaps stress trader profit and distinguish index backing", () => {
+  const pool = { ...poolState(), long_pool_amount: 100_000_000n };
+  const prices = priceState({ index_price: SCALE, long_price: SCALE });
+  const quote = (tokenInAssetId: bigint, oi: Record<string, bigint>) => quoteV2SwapExactIn({
+    market: marketState({ swap_impact_factor_bps: 0n, ...oi }), pool, prices, tokenInAssetId, amountIn: 1_000_000n,
+  });
+  const long = { long_oi_usd_with_short_collateral: 152_650_000n, long_oi_tokens_with_short_collateral: 200_000_000_000n };
+  assert.equal(quote(USDC, long).ok, true);
+  assert.deepEqual(quote(USDC, { ...long, index_asset_id: ETH }).failure_reasons, ["swap_adl_stress"]);
+  assert.deepEqual(quote(BTC, {
+    short_oi_usd_with_long_collateral: 247_350_000n, short_oi_tokens_with_long_collateral: 200_000_000_000n,
+  }).failure_reasons, ["swap_adl_stress"]);
+  // Even flat OI can become profitable enough to breach the trigger.
+  assert.deepEqual(quote(USDC, {
+    index_asset_id: ETH, reserve_factor_long_bps: 100n, long_oi_usd_with_short_collateral: 2_000_000_000n,
+    long_oi_tokens_with_short_collateral: 2_000_000_000_000n, max_open_interest_long: 2_000_000_000n,
+  }).failure_reasons, ["swap_adl_stress"]);
+});
+
 test("V2 one-hop route matches direct swap quote", () => {
   const market = marketState();
   const pool = poolState();
@@ -2052,19 +2098,28 @@ test("V2 one-hop route matches direct swap quote", () => {
 test("V2 two-hop route composes and validates route limits", () => {
   const btcMarket = marketState({ market_id: 7n });
   const ethMarket = marketState({ market_id: 8n, index_asset_id: ETH, long_asset_id: ETH });
-  const route = quoteV2SwapRouteExactIn({
+  const btcPool = { ...poolState(), long_pool_amount: 2_000n };
+  const ethPool = { ...poolState(), long_pool_amount: 50_000n };
+  const routeInput = {
     hops: [
       { market_id: 7n, token_in_asset_id: BTC, amount_in: 1_000n },
       { market_id: 8n, token_in_asset_id: USDC },
     ],
     markets: { "7": btcMarket, "8": ethMarket },
-    pools: { "7": poolState(), "8": poolState() },
+    pools: { "7": btcPool, "8": ethPool },
     pricesByMarket: {
       "7": priceState(),
       "8": priceState({ index_price: p(3_000_000_000n), long_price: p(3_000_000_000n) }),
     },
-  });
+  };
+  const route = quoteV2SwapRouteExactIn(routeInput);
   assert.equal(route.ok, true);
+  const limited = quoteV2SwapRouteExactIn({
+    ...routeInput, pools: { "7": btcPool, "8": { ...ethPool, long_pool_amount: 20_000n } },
+  });
+  assert.deepEqual(limited.failure_reasons, ["swap_inventory_floor"]);
+  assert.equal((limited.hops as Record<string, unknown>[])[0].ok, true);
+  assert.equal((limited.hops as Record<string, unknown>[])[1].ok, false);
   assert.equal((route.hops as Record<string, unknown>[]).length, 2);
   assert.equal((route.hops as Record<string, unknown>[])[1].amount_in, (route.hops as Record<string, unknown>[])[0].amount_out);
   assert.equal(route.final_token_out_asset_id, ETH);
@@ -2076,7 +2131,7 @@ test("V2 two-hop route composes and validates route limits", () => {
       { market_id: 8n, token_in_asset_id: BTC },
     ],
     markets: { "7": btcMarket, "8": ethMarket },
-    pools: { "7": poolState(), "8": poolState() },
+    pools: { "7": btcPool, "8": ethPool },
     pricesByMarket: {
       "7": priceState(),
       "8": priceState({ index_price: p(3_000_000_000n), long_price: p(3_000_000_000n) }),
@@ -2090,7 +2145,7 @@ test("V2 two-hop route composes and validates route limits", () => {
       { market_id: 7n, token_in_asset_id: USDC },
     ],
     markets: { "7": btcMarket },
-    pools: { "7": poolState() },
+    pools: { "7": btcPool },
     pricesByMarket: { "7": priceState() },
   });
   assert.equal((duplicate.failure_reasons as string[]).includes("duplicate_route_market"), true);
@@ -2098,7 +2153,7 @@ test("V2 two-hop route composes and validates route limits", () => {
   const minFail = quoteV2SwapRouteExactIn({
     hops: [{ market_id: 7n, token_in_asset_id: BTC, amount_in: 1_000n }],
     markets: { "7": btcMarket },
-    pools: { "7": poolState() },
+    pools: { "7": btcPool },
     pricesByMarket: { "7": priceState() },
     minFinalAmountOut: 10n ** 18n,
   });
@@ -2111,7 +2166,7 @@ test("V2 two-hop route composes and validates route limits", () => {
       { market_id: 9n, token_in_asset_id: ETH },
     ],
     markets: { "7": btcMarket, "8": ethMarket, "9": marketState({ market_id: 9n }) },
-    pools: { "7": poolState(), "8": poolState(), "9": poolState() },
+    pools: { "7": btcPool, "8": ethPool, "9": poolState() },
     pricesByMarket: { "7": priceState(), "8": priceState(), "9": priceState() },
   });
   assert.equal((tooMany.failure_reasons as string[]).includes("too_many_hops"), true);

@@ -1181,7 +1181,7 @@ export function maximumV2LpWithdrawableShares(input: {
   return low;
 }
 
-export function quoteV2SwapExactIn(input: {
+type SwapQuoteInput = {
   market: V2StateRecord;
   pool: V2StateRecord;
   tokenInAssetId: BigNumberish;
@@ -1189,7 +1189,13 @@ export function quoteV2SwapExactIn(input: {
   minAmountOut?: BigNumberish;
   prices?: V2PriceInput;
   builderFee?: BuilderFeeInput;
-}): V2QuoteResult {
+};
+
+export function quoteV2SwapExactIn(input: SwapQuoteInput): V2QuoteResult {
+  return quoteSwapExactIn(input, true);
+}
+
+function quoteSwapExactIn(input: SwapQuoteInput, standalone: boolean): V2QuoteResult {
   const [builderAddress, builderFeeBps] = normalizeBuilderFee(
     input.builderFee,
     MAX_SWAP_BUILDER_FEE_BPS,
@@ -1197,6 +1203,7 @@ export function quoteV2SwapExactIn(input: {
   const amountIn = n(input.amountIn);
   const builderFeeAmount = feeFromBps(amountIn, builderFeeBps);
   const quote = swapHopQuote({
+    standalone,
     market: input.market,
     pool: { ...input.pool },
     tokenInAssetId: n(input.tokenInAssetId),
@@ -1254,6 +1261,7 @@ export function quoteV2SwapRouteExactIn(input: {
     const pool = poolStateByMarket.get(marketKey) ?? { ...lookupStateRecord(input.pools, marketId) };
     const prices = priceSet(input.pricesByMarket?.[marketKey] ?? input.prices ?? (market as V2PriceInput));
     const quote = swapHopQuote({
+      standalone: true,
       market,
       pool,
       tokenInAssetId: tokenIn,
@@ -1348,26 +1356,26 @@ export function quoteV2LpWithdrawWithSwap(input: {
   };
   if (outputMode === V2_WITHDRAW_OUTPUT_LONG_ONLY) {
     if (finalShort > 0n) {
-      swapQuote = quoteV2SwapExactIn({
+      swapQuote = quoteSwapExactIn({
         market: input.market,
         pool: tempPool,
         tokenInAssetId: shortAsset,
         amountIn: finalShort,
         prices,
-      });
+      }, false);
       finalLong += swapQuote.amount_out as bigint;
       finalShort = 0n;
       reasons.push(...((swapQuote.failure_reasons as string[] | undefined) ?? []));
     }
   } else if (outputMode === V2_WITHDRAW_OUTPUT_SHORT_ONLY) {
     if (finalLong > 0n) {
-      swapQuote = quoteV2SwapExactIn({
+      swapQuote = quoteSwapExactIn({
         market: input.market,
         pool: tempPool,
         tokenInAssetId: longAsset,
         amountIn: finalLong,
         prices,
-      });
+      }, false);
       finalShort += swapQuote.amount_out as bigint;
       finalLong = 0n;
       reasons.push(...((swapQuote.failure_reasons as string[] | undefined) ?? []));
@@ -1481,13 +1489,13 @@ export function quoteV2CloseOutputSwapPreview(input: {
       finalOutput += amount;
       continue;
     }
-    const swap = quoteV2SwapExactIn({
+    const swap = quoteSwapExactIn({
       market: input.market,
       pool: tempPool,
       tokenInAssetId: assetId,
       amountIn: amount,
       prices,
-    });
+    }, false);
     swapQuotes.push(swap);
     reasons.push(...((swap.failure_reasons as string[] | undefined) ?? []));
     finalOutput += swap.amount_out as bigint;
@@ -2205,13 +2213,13 @@ export function quoteV2DecreaseWithOutputSwap(input: {
       if (collateralAssetId === pnlAssetId) {
         primaryOutput += collateralOutput;
       } else {
-        swapQuote = quoteV2SwapExactIn({
+        swapQuote = quoteSwapExactIn({
           market: input.market,
           pool: tempPool,
           tokenInAssetId: collateralAssetId,
           amountIn: collateralOutput,
           prices,
-        });
+        }, false);
         reasons.push(...((swapQuote.failure_reasons as string[] | undefined) ?? []));
         primaryOutput += swapQuote.amount_out as bigint;
       }
@@ -2220,13 +2228,13 @@ export function quoteV2DecreaseWithOutputSwap(input: {
     if (payoutAssetId === collateralAssetId) {
       primaryOutput += payoutAmount;
     } else if (mode === V2_OUTPUT_SWAP_PNL_TO_COLLATERAL) {
-      swapQuote = quoteV2SwapExactIn({
+      swapQuote = quoteSwapExactIn({
         market: input.market,
         pool: tempPool,
         tokenInAssetId: payoutAssetId,
         amountIn: payoutAmount,
         prices,
-      });
+      }, false);
       reasons.push(...((swapQuote.failure_reasons as string[] | undefined) ?? []));
       primaryOutput += swapQuote.amount_out as bigint;
     } else {
@@ -2871,6 +2879,7 @@ function quoteV2CloseLike(input: {
 }
 
 function swapHopQuote(input: {
+  standalone: boolean;
   market: V2StateRecord;
   pool: V2StateRecord;
   tokenInAssetId: bigint;
@@ -2879,7 +2888,7 @@ function swapHopQuote(input: {
   prices: V2PriceSet;
 }): V2QuoteResult {
   const reasons: string[] = [];
-  requiredMarketRisk(input.market, reasons);
+  const risk = requiredMarketRisk(input.market, reasons);
   const longAsset = get(input.market, "long_asset_id");
   const shortAsset = get(input.market, "short_asset_id");
   if (longAsset === shortAsset) reasons.push("single_token_market");
@@ -2946,7 +2955,35 @@ function swapHopQuote(input: {
   const impactShortAfter = inputIsLong ? outputImpactPoolAfter : inputImpactPoolAfter;
   if (fee >= input.amountIn) reasons.push("fee_consumes_input");
   if (poolOutSubtract > outputPool) reasons.push("insufficient_pool_output");
-  checkReserves(input.market, { ...input.pool, long_pool_amount: longAfter, short_pool_amount: shortAfter }, input.prices, reasons);
+  // LP and close conversions execute outside SwapOps.
+  let reservePrices = input.prices;
+  if (input.standalone) {
+    checkPoolCaps(input.market, longAfter, shortAfter, input.prices, reasons);
+    reservePrices = { ...input.prices, index_price: input.prices.index_price_max };
+    const longUsd = longAfter * input.prices.long_price_min / ORACLE_PRICE_SCALE;
+    const shortUsd = shortAfter * input.prices.short_price_min / ORACLE_PRICE_SCALE;
+    const [outputUsd, otherUsd] = inputIsLong ? [shortUsd, longUsd] : [longUsd, shortUsd];
+    if (outputUsd <= 0n || outputUsd * 4n < otherUsd) reasons.push("swap_inventory_floor");
+    const side = inputIsLong ? V2_SIDE_SHORT : V2_SIDE_LONG;
+    const index = inputIsLong ? input.prices.index_price_min : input.prices.index_price_max;
+    const profit = aggregateSidePositivePnl(input.market, side, index);
+    if (profit > feeFromBps(max(0n, outputUsd), risk.min_pnl_factor_after_adl_bps)) {
+      reasons.push("swap_profit_backing");
+    } else if (outputUsd > 0n) {
+      // SwapOps stresses the index in the trader's favor and independent backing down 3%.
+      const stressBps = 300n;
+      const stressedIndex = inputIsLong
+        ? feeFromBps(index, V2_BPS - stressBps)
+        : ceilDiv(index * (V2_BPS + stressBps), V2_BPS);
+      const sameLong = !inputIsLong && tokenOut === get(input.market, "index_asset_id", "indexAssetId");
+      const stressedBacking = feeFromBps(outputUsd, sameLong ? V2_BPS + stressBps : V2_BPS - stressBps);
+      const stressedProfit = aggregateSidePositivePnl(input.market, side, stressedIndex);
+      if (stressedProfit > feeFromBps(stressedBacking, risk.max_pnl_factor_for_adl_bps)) {
+        reasons.push("swap_adl_stress");
+      }
+    }
+  }
+  checkReserves(input.market, { ...input.pool, long_pool_amount: longAfter, short_pool_amount: shortAfter }, reservePrices, reasons);
   if (amountOut < input.minAmountOut) reasons.push("min_amount_out");
   return withV2Meta({
     type: "v2_swap_exact_in",
