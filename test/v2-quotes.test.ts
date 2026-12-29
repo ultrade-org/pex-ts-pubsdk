@@ -1960,10 +1960,10 @@ test("V2 swap exact-in quote covers fee, impact, and min output", () => {
   assert.equal(improve.token_out_asset_id, USDC);
   assert.equal((improve.impact_positive_usd as bigint) > 0n, true);
   assert.equal(improve.impact_negative_usd, 0n);
-  assert.equal(improve.fee_amount, 200n);
-  assert.equal(improve.pool_fee_amount, 140n);
-  assert.equal(improve.protocol_fee_amount, 20n);
-  assert.equal(improve.insurance_fee_amount, 40n);
+  assert.equal(improve.fee_amount, 250n);
+  assert.equal(improve.pool_fee_amount, 175n);
+  assert.equal(improve.protocol_fee_amount, 25n);
+  assert.equal(improve.insurance_fee_amount, 50n);
   assert.equal(
     (improve.pool_fee_amount as bigint) + (improve.protocol_fee_amount as bigint) + (improve.insurance_fee_amount as bigint),
     improve.fee_amount,
@@ -1983,10 +1983,10 @@ test("V2 swap exact-in quote covers fee, impact, and min output", () => {
     amountIn: 500_000n,
     prices: priceState(),
   });
-  assert.equal(customSplit.fee_amount, 200n);
-  assert.equal(customSplit.pool_fee_amount, 100n);
-  assert.equal(customSplit.protocol_fee_amount, 50n);
-  assert.equal(customSplit.insurance_fee_amount, 50n);
+  assert.equal(customSplit.fee_amount, 250n);
+  assert.equal(customSplit.pool_fee_amount, 125n);
+  assert.equal(customSplit.protocol_fee_amount, 62n);
+  assert.equal(customSplit.insurance_fee_amount, 63n);
 
   const residualToInsurance = quoteV2SwapExactIn({
     market: {
@@ -2065,6 +2065,22 @@ test("standalone swaps stress trader profit and distinguish index backing", () =
     index_asset_id: ETH, reserve_factor_long_bps: 100n, long_oi_usd_with_short_collateral: 2_000_000_000n,
     long_oi_tokens_with_short_collateral: 2_000_000_000_000n, max_open_interest_long: 2_000_000_000n,
   }).failure_reasons, ["swap_adl_stress"]);
+});
+
+test("standalone fee tier uses the signed midpoint before fees and charges 15 bps on a tie", () => {
+  const market = marketState();
+  const prices = { ...priceState({ index_price: SCALE, long_price: SCALE }), long_price_max: 3n * SCALE };
+  const pool = { ...poolState(), long_pool_amount: 50_000_000n };
+  const quote = (short: bigint) => quoteV2SwapExactIn({
+    market, pool: { ...pool, short_pool_amount: short }, prices, tokenInAssetId: BTC, amountIn: 1_000_000n,
+  });
+  // At $2 per long token the $2 swap moves $100/$102 to $102/$100.
+  for (const [short, fee] of [[100_000_000n, 1_500n], [102_000_000n, 1_500n], [103_000_000n, 500n]]) {
+    const result = quote(short);
+    assert.equal(result.ok, true);
+    assert.equal(result.fee_amount, fee);
+    assert.equal(result.amount_out, 1_000_000n - fee - (result.impact_negative_usd as bigint) / 2n);
+  }
 });
 
 test("V2 one-hop route matches direct swap quote", () => {

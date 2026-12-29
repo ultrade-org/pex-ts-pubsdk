@@ -35,24 +35,33 @@ path from configuration to a confirmed wallet transaction.
 ## Install from source
 
 Clone the repository and check out a reviewed commit or release tag so the SDK
-source is pinned. The current release is version 0.6.11.
+source is pinned. The current release is version 0.6.12.
 This version requires the position-identity contracts:
 
 ```bash
 git clone https://github.com/ultrade-org/pex-ts-pubsdk.git
 cd pex-ts-pubsdk
-git checkout v0.6.11
+git checkout v0.6.12
 npm ci --ignore-scripts
 npm run build
 npm pack --ignore-scripts
 ```
 
-The final command creates `pdex-sdk-0.6.11.tgz`. Install that exact tarball in
+The final command creates `pdex-sdk-0.6.12.tgz`. Install that exact tarball in
 your application while continuing to suppress dependency lifecycle scripts:
 
 ```bash
-npm install --save-exact /path/to/pdex-sdk-0.6.11.tgz --ignore-scripts
+npm install --save-exact /path/to/pdex-sdk-0.6.12.tgz --ignore-scripts
 ```
+
+## Updating from 0.6.11 to 0.6.12
+
+Use this release with the 5/15 bps SwapOps upgrade. Refresh outstanding swap
+quotes. Each standalone hop charges 5 bps for positive pre-fee impact and
+15 bps otherwise. Quotes use the midpoint of the signed price bounds for
+impact and ignore legacy per-market fee overrides on this path. LP withdrawal
+and position close conversions retain their 4/6 bps defaults. Transaction
+arguments and receipt layouts are unchanged.
 
 ## Updating from 0.6.10 to 0.6.11
 

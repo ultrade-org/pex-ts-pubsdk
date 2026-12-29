@@ -48,8 +48,10 @@ export const V2_USD_SCALE = 1_000_000n;
 export const V2_MAX_POSITION_QUANTIZATION_BPS = 1n;
 export const V2_SIDE_LONG = 1n;
 export const V2_SIDE_SHORT = 2n;
-export const V2_DEFAULT_SWAP_FEE_IMPROVE_BPS = 4n;
-export const V2_DEFAULT_SWAP_FEE_WORSEN_BPS = 6n;
+export const V2_DEFAULT_SWAP_FEE_IMPROVE_BPS = 5n;
+export const V2_DEFAULT_SWAP_FEE_WORSEN_BPS = 15n;
+const CONVERSION_FEE_IMPROVE_BPS = 4n;
+const CONVERSION_FEE_WORSEN_BPS = 6n;
 export const V2_WITHDRAW_OUTPUT_BOTH = 0n;
 export const V2_WITHDRAW_OUTPUT_LONG_ONLY = 1n;
 export const V2_WITHDRAW_OUTPUT_SHORT_ONLY = 2n;
@@ -2897,8 +2899,15 @@ function swapHopQuote(input: {
   if (!inputIsLong && !inputIsShort) reasons.push("invalid_token_in");
   const tokenOut = inputIsLong ? shortAsset : longAsset;
   if (input.amountIn <= 0n) reasons.push("invalid_amount_in");
-  const inputMid = swapAssetPrice(input.tokenInAssetId, input.market, input.prices, "mid");
-  const outputMid = swapAssetPrice(tokenOut, input.market, input.prices, "mid");
+  // SwapOps selects the fee and computes impact at the signed midpoints.
+  // Conversion and inventory checks keep the conservative bounds.
+  const impactPrices = input.standalone ? {
+    ...input.prices,
+    long_price: (input.prices.long_price_min + input.prices.long_price_max) / 2n,
+    short_price: (input.prices.short_price_min + input.prices.short_price_max) / 2n,
+  } : input.prices;
+  const inputMid = swapAssetPrice(input.tokenInAssetId, input.market, impactPrices, "mid");
+  const outputMid = swapAssetPrice(tokenOut, input.market, impactPrices, "mid");
   const inputMin = swapAssetPrice(input.tokenInAssetId, input.market, input.prices, "min");
   const outputMax = swapAssetPrice(tokenOut, input.market, input.prices, "max");
   if (inputMid <= 0n || outputMid <= 0n || inputMin <= 0n || outputMax <= 0n) reasons.push("price_required");
@@ -2908,10 +2917,10 @@ function swapHopQuote(input: {
     input.pool,
     inputIsLong ? fullValue : -fullValue,
     inputIsLong ? -fullValue : fullValue,
-    input.prices,
+    impactPrices,
     fullValue,
   );
-  const fee = feeFromBps(input.amountIn, swapFeeBps(input.market, preFeePositive > 0n));
+  const fee = feeFromBps(input.amountIn, swapFeeBps(input.market, preFeePositive > 0n, input.standalone));
   const standardSplit = standardFeeSplitBps(input.market);
   const poolFee = (fee * standardSplit.poolBps) / V2_BPS;
   const protocolFee = (fee * standardSplit.protocolBps) / V2_BPS;
@@ -2923,7 +2932,7 @@ function swapHopQuote(input: {
     input.pool,
     inputIsLong ? effectiveValue : -effectiveValue,
     inputIsLong ? -effectiveValue : effectiveValue,
-    input.prices,
+    impactPrices,
     effectiveValue,
   );
   const outputPool = inputIsLong ? get(input.pool, "short_pool_amount") : get(input.pool, "long_pool_amount");
@@ -3050,14 +3059,16 @@ function swapAssetPrice(assetId: bigint, market: V2StateRecord, prices: V2PriceS
   return 0n;
 }
 
-function swapFeeBps(market: V2StateRecord, improvesBalance: boolean): bigint {
+function swapFeeBps(market: V2StateRecord, improvesBalance: boolean, standalone: boolean): bigint {
+  if (standalone) return improvesBalance ? V2_DEFAULT_SWAP_FEE_IMPROVE_BPS : V2_DEFAULT_SWAP_FEE_WORSEN_BPS;
+  // LP withdrawals and position closes execute outside SwapOps.
   if (improvesBalance) {
     return get(
       market,
       "swap_fee_factor_improve_bps",
       "swap_fee_improve_bps",
       undefined,
-      get(market, "swap_fee_bps", undefined, undefined, V2_DEFAULT_SWAP_FEE_IMPROVE_BPS),
+      get(market, "swap_fee_bps", undefined, undefined, CONVERSION_FEE_IMPROVE_BPS),
     );
   }
   return get(
@@ -3065,7 +3076,7 @@ function swapFeeBps(market: V2StateRecord, improvesBalance: boolean): bigint {
     "swap_fee_factor_worsen_bps",
     "swap_fee_worsen_bps",
     undefined,
-    get(market, "swap_fee_bps", undefined, undefined, V2_DEFAULT_SWAP_FEE_WORSEN_BPS),
+    get(market, "swap_fee_bps", undefined, undefined, CONVERSION_FEE_WORSEN_BPS),
   );
 }
 
