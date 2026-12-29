@@ -2205,6 +2205,7 @@ test("V2 withdraw-with-swap and close-output preview compose swap quotes", () =>
   assert.notEqual(withdrawal.swap_quote, null);
   const withdrawalSwapQuote = withdrawal.swap_quote as Record<string, unknown>;
   assert.equal(withdrawal.swap_fee_amount, withdrawalSwapQuote.fee_amount);
+  assert.equal(withdrawal.swap_fee_amount, 120n); // 6 bps on 200,000
   assert.equal(withdrawal.swap_pool_fee_amount, withdrawalSwapQuote.pool_fee_amount);
   assert.equal(withdrawal.swap_protocol_fee_amount, withdrawalSwapQuote.protocol_fee_amount);
   assert.equal(withdrawal.swap_insurance_fee_amount, withdrawalSwapQuote.insurance_fee_amount);
@@ -2428,6 +2429,7 @@ test("V2 decrease-with-output-swap quotes no-swap and pnl-to-collateral modes", 
   assert.equal(minSecondaryFail.ok, false);
   assert.equal((minSecondaryFail.failure_reasons as string[]).includes("min_secondary_output_amount"), true);
   assert.equal(collateralToPnl.ok, true);
+  assert.equal(collateralToPnl.swap_fee_amount, 7_920n); // 4 bps on 19,800,000
   assert.equal(collateralToPnl.primary_output_asset_id, BTC);
   assert.equal(collateralToPnl.final_secondary_output_amount, 0n);
   assert.equal(collateralToPnl.swap_token_in, USDC);
