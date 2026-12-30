@@ -182,6 +182,14 @@ Keep integer domains intact:
 
 ### Standalone swaps
 
+Read the `swap_ops` message for each market from one V3 bundle. SwapOps
+can quote a wider bid and ask than trading, LP operations or the latest
+market price. Use all six signed price bounds from these same messages
+for the preview, minimum output and recall amounts. Submit the exact
+messages you reviewed. If a hop is missing, expired or inconsistent with
+another hop, refresh the whole route and requote before signing. Never
+substitute a different target or a midpoint.
+
 Pass current pool balances, market risk, open interest (USD and token quantities
 for both collateral assets), and the full oracle price bands for each hop.
 Check `ok` before signing. A hop can fail with `swap_inventory_floor` if its
